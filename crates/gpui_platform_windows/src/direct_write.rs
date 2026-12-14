@@ -174,6 +174,30 @@ impl DirectWriteTextSystem {
 }
 
 impl PlatformTextSystem for DirectWriteTextSystem {
+    fn font_data(&self, id: FontId) -> Result<(Vec<u8>, u32)> {
+        let state = self.state.read();
+        let face = &state.fonts[id.0].font_face;
+        unsafe {
+            let mut count = 0;
+            face.GetFiles(&mut count, None)?;
+            anyhow::ensure!(count == 1, "PDF export requires an OpenType font face");
+            let mut file = None;
+            face.GetFiles(&mut count, Some(&mut file))?;
+            let file = file.context("DirectWrite font file")?;
+            let mut key = std::ptr::null_mut();
+            let mut key_len = 0;
+            file.GetReferenceKey(&mut key, &mut key_len)?;
+            let stream = file.GetLoader()?.CreateStreamFromKey(key, key_len)?;
+            let length = stream.GetFileSize()?;
+            let mut data = std::ptr::null_mut();
+            let mut context = std::ptr::null_mut();
+            stream.ReadFileFragment(&mut data, 0, length, &mut context)?;
+            let bytes = std::slice::from_raw_parts(data.cast::<u8>(), length as usize).to_vec();
+            stream.ReleaseFileFragment(context);
+            Ok((bytes, face.GetIndex()))
+        }
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.state.write().add_fonts(&self.components, fonts)
     }

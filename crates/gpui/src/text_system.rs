@@ -309,8 +309,8 @@ impl TextSystem {
         Ok(())
     }
 
-    pub fn font_data(&self, _font_id: FontId) -> Result<(Vec<u8>, u32)> {
-        Err(anyhow::anyhow!("font data export is unavailable on this backend"))
+    pub fn font_data(&self, font_id: FontId) -> Result<(Vec<u8>, u32)> {
+        self.platform_text_system.font_data(font_id)
     }
 
     pub fn set_default_font_fallbacks(&self, _fallbacks: Option<FontFallbacks>) {}
