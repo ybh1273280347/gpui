@@ -1512,6 +1512,8 @@ impl WindowGlyphCache {
 
 /// Holds the state for a specific window.
 pub struct Window {
+    vector_capture: Option<Vec<VectorPaint>>,
+    vector_text: Option<String>,
     pub(crate) handle: AnyWindowHandle,
     pub(crate) invalidator: WindowInvalidator,
     pub(crate) removed: bool,
@@ -2724,6 +2726,8 @@ impl Window {
         platform_window.map_window().unwrap();
 
         Ok(Window {
+            vector_capture: None,
+            vector_text: None,
             handle,
             invalidator,
             removed: false,
@@ -4986,6 +4990,62 @@ impl Window {
         }
     }
 
+    /// Draw a document outside the viewport without clipping its offscreen content.
+    pub fn with_document_mask<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let old = std::mem::take(&mut self.content_mask_stack);
+        self.content_mask_stack.push(ContentMask { bounds });
+        let result = f(self);
+        self.content_mask_stack = old;
+        result
+    }
+
+    /// Capture vector paint operations instead of allocating GPU glyph or image textures.
+    pub fn capture_vectors(&mut self, f: impl FnOnce(&mut Self)) -> Vec<VectorPaint> {
+        assert!(self.vector_capture.is_none(), "vector capture cannot nest");
+        self.vector_capture = Some(Vec::new());
+        f(self);
+        self.vector_text = None;
+        self.vector_capture.take().unwrap()
+    }
+
+    /// Associate an original character with a directly painted math glyph.
+    pub fn set_vector_text(&mut self, text: String) {
+        if self.vector_capture.is_some() {
+            self.vector_text = Some(text);
+        }
+    }
+
+    /// Whether this paint pass writes a vector document.
+    pub fn is_vector_capture(&self) -> bool {
+        self.vector_capture.is_some()
+    }
+
+    /// Defer document publication until an asynchronous image has loaded.
+    pub fn vector_image_pending(&mut self) {
+        if let Some(capture) = &mut self.vector_capture {
+            capture.push(VectorPaint::PendingImage);
+        }
+    }
+
+    /// Record a semantic block boundary so PDF pagination can keep ordinary blocks together.
+    pub fn vector_block(&mut self, bounds: Bounds<Pixels>) {
+        if let Some(capture) = &mut self.vector_capture {
+            capture.push(VectorPaint::Block(bounds));
+        }
+    }
+
+    /// Record a vector SVG document for PDF publication.
+    pub fn paint_svg_document(&mut self, bounds: Bounds<Pixels>, svg: SharedString) {
+        let clip = self.content_mask().bounds.intersect(&bounds);
+        if let Some(capture) = &mut self.vector_capture {
+            capture.push(VectorPaint::Svg { bounds, clip, svg });
+        }
+    }
+
     /// Updates the global element offset relative to the current offset. This is used to implement
     /// scrolling. This method should only be called during the prepaint phase of element drawing.
     pub fn with_element_offset<R>(
@@ -5493,6 +5553,14 @@ impl Window {
     pub fn paint_quad(&mut self, quad: PaintQuad) {
         self.invalidator.debug_assert_paint();
 
+        let clip = self.content_mask().bounds;
+        if let Some(capture) = &mut self.vector_capture {
+            if !quad.bounds.is_empty() {
+                capture.push(VectorPaint::Quad { quad, clip });
+            }
+            return;
+        }
+
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
@@ -5609,6 +5677,14 @@ impl Window {
         let content_mask = self.content_mask();
         let opacity = self.element_opacity();
         let color: Background = color.into();
+        if let Some(capture) = &mut self.vector_capture {
+            capture.push(VectorPaint::Path {
+                path,
+                color: color.opacity(opacity),
+                clip: content_mask.bounds,
+            });
+            return;
+        }
         self.next_frame.scene.insert_primitive(PaintedPath::new(
             path,
             scale_factor,
@@ -5678,6 +5754,20 @@ impl Window {
         color: Hsla,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
+
+        let clip = self.content_mask().bounds;
+        if let Some(capture) = &mut self.vector_capture {
+            capture.push(VectorPaint::Glyph {
+                origin,
+                font_id,
+                glyph_id,
+                font_size,
+                color,
+                clip,
+                text: self.vector_text.take(),
+            });
+            return Ok(());
+        }
 
         let element_opacity = self.element_opacity();
         let scale_factor = self.scale_factor();
@@ -5779,6 +5869,20 @@ impl Window {
         font_size: Pixels,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
+
+        let clip = self.content_mask().bounds;
+        if let Some(capture) = &mut self.vector_capture {
+            capture.push(VectorPaint::Glyph {
+                origin,
+                font_id,
+                glyph_id,
+                font_size,
+                color: crate::white(),
+                clip,
+                text: self.vector_text.take(),
+            });
+            return Ok(());
+        }
 
         let scale_factor = self.scale_factor();
         let glyph_origin = origin.scale(scale_factor);
@@ -5924,6 +6028,18 @@ impl Window {
         grayscale: bool,
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
+
+        let clip = self.content_mask().bounds.intersect(&bounds);
+        if let Some(capture) = &mut self.vector_capture {
+            capture.push(VectorPaint::Image {
+                bounds: image_bounds,
+                clip,
+                data,
+                frame: frame_index,
+                grayscale,
+            });
+            return Ok(());
+        }
 
         let visible_bounds = bounds.intersect(&image_bounds);
         if visible_bounds.size.width <= Pixels::ZERO || visible_bounds.size.height <= Pixels::ZERO {
@@ -8790,6 +8906,40 @@ impl From<[u8; 20]> for ElementId {
     fn from(opaque_id: [u8; 20]) -> Self {
         ElementId::OpaqueId(opaque_id)
     }
+}
+
+/// Paint operations captured for vector document export.
+#[allow(missing_docs)]
+pub enum VectorPaint {
+    Mask {
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        size: Size<DevicePixels>,
+        alpha: Vec<u8>,
+        color: Hsla,
+        transformation: TransformationMatrix,
+    },
+    Block(Bounds<Pixels>),
+    PendingImage,
+    Glyph {
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        clip: Bounds<Pixels>,
+        text: Option<String>,
+    },
+    Quad { quad: PaintQuad, clip: Bounds<Pixels> },
+    Path { path: Path, color: Background, clip: Bounds<Pixels> },
+    Image {
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        data: Arc<RenderImage>,
+        frame: usize,
+        grayscale: bool,
+    },
+    Svg { bounds: Bounds<Pixels>, clip: Bounds<Pixels>, svg: SharedString },
 }
 
 /// A rectangle to be rendered in the window at the given position and size.
