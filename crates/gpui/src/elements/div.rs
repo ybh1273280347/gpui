@@ -24,7 +24,7 @@ use crate::{
     MouseButton, MouseClickEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MousePressureEvent, MouseUpEvent, OngoingScroll, Overflow, ParentElement, PinchEvent, Pixels,
     Point, Render, ScrollEvent, SharedString, Size, Style, StyleRefinement, Styled, Task,
-    TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
+    TextDropEvent, TooltipId, TouchPhase, Visibility, Window, WindowControlArea, point, px, size,
 };
 use gpui_util::{ResultExt, collections::FxHashMap};
 use refineable::Refineable;
@@ -685,6 +685,21 @@ impl Interactivity {
         }));
     }
 
+    pub fn on_text_drop_exit(
+        &mut self,
+        listener: impl Fn(&TextDropEvent, &mut Window, &mut App) + 'static,
+    ) {
+        self.text_drop_exit_listeners
+            .push(Box::new(move |event, phase, hitbox, window, cx| {
+                if phase == DispatchPhase::Bubble
+                    && matches!(event, TextDropEvent::Exited)
+                    && hitbox.id.is_hovered_ignoring_last_input(window)
+                {
+                    (listener)(event, window, cx);
+                }
+            }));
+    }
+
     /// Bind the given callback on the hover start and end events of this element. Note that the boolean
     /// passed to the callback is true when the hover starts and false when it ends.
     /// Transitions caused by layout changes under a stationary mouse also invoke the callback.
@@ -1058,6 +1073,14 @@ pub trait InteractiveElement: Sized {
         listener: impl Fn(&FileDropEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.interactivity().on_file_drop_exit(listener);
+        self
+    }
+
+    fn on_text_drop_exit(
+        mut self,
+        listener: impl Fn(&TextDropEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.interactivity().on_text_drop_exit(listener);
         self
     }
 
@@ -1773,6 +1796,8 @@ pub(crate) type MouseExitListener =
 
 pub(crate) type FileDropExitListener =
     Box<dyn Fn(&FileDropEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
+pub(crate) type TextDropExitListener =
+    Box<dyn Fn(&TextDropEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
 
 pub(crate) type ScrollListener =
     Box<dyn Fn(&ScrollEvent, DispatchPhase, &Hitbox, &mut Window, &mut App) + 'static>;
@@ -2258,6 +2283,7 @@ pub struct Interactivity {
     pub(crate) mouse_move_listeners: Vec<MouseMoveListener>,
     pub(crate) mouse_exit_listeners: Vec<MouseExitListener>,
     pub(crate) file_drop_exit_listeners: Vec<FileDropExitListener>,
+    pub(crate) text_drop_exit_listeners: Vec<TextDropExitListener>,
     pub(crate) scroll_listeners: Vec<ScrollListener>,
     pub(crate) pinch_listeners: Vec<PinchListener>,
     pub(crate) back_gesture_listeners: Vec<BackGestureListener>,
@@ -2525,6 +2551,7 @@ impl Interactivity {
             || !self.mouse_move_listeners.is_empty()
             || !self.mouse_exit_listeners.is_empty()
             || !self.file_drop_exit_listeners.is_empty()
+            || !self.text_drop_exit_listeners.is_empty()
             || !self.click_listeners.is_empty()
             || !self.aux_click_listeners.is_empty()
             || !self.scroll_listeners.is_empty()
@@ -2938,6 +2965,13 @@ impl Interactivity {
         for listener in self.file_drop_exit_listeners.drain(..) {
             let hitbox = hitbox.clone();
             window.on_mouse_event(move |event: &FileDropEvent, phase, window, cx| {
+                listener(event, phase, &hitbox, window, cx);
+            })
+        }
+
+        for listener in self.text_drop_exit_listeners.drain(..) {
+            let hitbox = hitbox.clone();
+            window.on_mouse_event(move |event: &TextDropEvent, phase, window, cx| {
                 listener(event, phase, &hitbox, window, cx);
             })
         }

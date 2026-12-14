@@ -8,7 +8,7 @@ use lyon_path::{ArcFlags, Event, Polygon};
 pub use lyon_path::math::Transform;
 pub use lyon_path::{FillRule, LineCap, LineJoin};
 
-use crate::{PathCurve, PathTiles, Pixels, Point, point, px};
+use crate::{Bounds, PathCurve, PathTiles, Pixels, Point, point, px};
 use std::sync::Arc;
 
 /// Style of the PathBuilder
@@ -400,6 +400,30 @@ impl Path {
 
     pub(crate) fn even_odd(&self) -> bool {
         self.even_odd
+    }
+
+    pub fn curves(&self) -> &[PathCurve] {
+        &self.curves
+    }
+
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for curve in self.curves.iter() {
+            let control = point(curve.p0.x + 0.5 * curve.b.x, curve.p0.y + 0.5 * curve.b.y);
+            for point in [curve.p0, curve.p1, control] {
+                min_x = min_x.min(point.x);
+                min_y = min_y.min(point.y);
+                max_x = max_x.max(point.x);
+                max_y = max_y.max(point.y);
+            }
+        }
+        if !min_x.is_finite() {
+            return Bounds::default();
+        }
+        Bounds::from_corners(point(px(min_x), px(min_y)), point(px(max_x), px(max_y)))
     }
 
     /// Bin the curves into tiles in device pixels, for painting at the given

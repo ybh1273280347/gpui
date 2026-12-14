@@ -75,6 +75,10 @@ impl RenderImage {
             .map(|frame| frame.buffer().as_raw().as_slice())
     }
 
+    pub fn copy_bytes(&self, frame_index: usize) -> Option<Vec<u8>> {
+        self.as_bytes(frame_index).map(ToOwned::to_owned)
+    }
+
     /// Get the size of this image, in pixels.
     pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
         self.data

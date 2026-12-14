@@ -309,6 +309,14 @@ impl TextSystem {
         Ok(())
     }
 
+    pub fn font_data(&self, _font_id: FontId) -> Result<(Vec<u8>, u32)> {
+        Err(anyhow::anyhow!("font data export is unavailable on this backend"))
+    }
+
+    pub fn set_default_font_fallbacks(&self, _fallbacks: Option<FontFallbacks>) {}
+
+    pub fn set_cjk_font_scale(&self, _scale: f32) {}
+
     /// Takes the receiver for missing-glyph reports.
     ///
     /// Only one receiver is available for each text system. Returns `None` when

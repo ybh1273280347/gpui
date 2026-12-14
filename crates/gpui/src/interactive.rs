@@ -1,6 +1,6 @@
 use crate::{
     BackGestureEvent, Bounds, Capslock, Context, Empty, IntoElement, Keystroke, LongPressEvent,
-    Modifiers, Pixels, Point, Render, TouchDragEvent, Window, point, seal::Sealed,
+    Modifiers, Pixels, Point, Render, SharedString, TouchDragEvent, Window, point, seal::Sealed,
 };
 use smallvec::SmallVec;
 use std::{any::Any, fmt::Debug, ops::Deref, path::PathBuf};
@@ -19,6 +19,22 @@ pub trait MouseEvent: InputEvent {}
 
 /// A gesture event from the platform.
 pub trait GestureEvent: InputEvent {}
+
+/// Plain text dragged from an external platform source.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ExternalText(pub SharedString);
+
+impl ExternalText {
+    pub fn text(&self) -> &SharedString {
+        &self.0
+    }
+}
+
+impl Render for ExternalText {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 /// The key down event equivalent for the platform.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -787,6 +803,31 @@ impl InputEvent for FileDropEvent {
 }
 impl MouseEvent for FileDropEvent {}
 
+/// A plain-text drop event from the platform.
+#[derive(Clone, Debug)]
+pub enum TextDropEvent {
+    Entered {
+        position: Point<Pixels>,
+        text: ExternalText,
+    },
+    Pending {
+        position: Point<Pixels>,
+    },
+    Submit {
+        position: Point<Pixels>,
+    },
+    Exited,
+    Ended,
+}
+
+impl Sealed for TextDropEvent {}
+impl InputEvent for TextDropEvent {
+    fn to_platform_input(self) -> PlatformInput {
+        PlatformInput::TextDrop(self)
+    }
+}
+impl MouseEvent for TextDropEvent {}
+
 /// An enum corresponding to all kinds of platform input events.
 #[derive(Clone, Debug)]
 pub enum PlatformInput {
@@ -819,6 +860,8 @@ pub enum PlatformInput {
     BackGesture(BackGestureEvent),
     /// Files were dragged and dropped onto the window.
     FileDrop(FileDropEvent),
+    /// Plain text was dragged and dropped onto the window.
+    TextDrop(TextDropEvent),
     /// A raw touch event on a touch screen.
     Touch(TouchEvent),
 }
@@ -840,6 +883,7 @@ impl PlatformInput {
             PlatformInput::TouchDrag(event) => Some(event),
             PlatformInput::BackGesture(event) => Some(event),
             PlatformInput::FileDrop(event) => Some(event),
+            PlatformInput::TextDrop(event) => Some(event),
             PlatformInput::Touch(_) => None,
         }
     }
@@ -860,6 +904,7 @@ impl PlatformInput {
             PlatformInput::TouchDrag(_) => None,
             PlatformInput::BackGesture(_) => None,
             PlatformInput::FileDrop(_) => None,
+            PlatformInput::TextDrop(_) => None,
             PlatformInput::Touch(_) => None,
         }
     }
@@ -882,6 +927,7 @@ impl PlatformInput {
             PlatformInput::TouchDrag(_) => "touch_drag",
             PlatformInput::BackGesture(_) => "back_gesture",
             PlatformInput::FileDrop(_) => "file_drop",
+            PlatformInput::TextDrop(_) => "text_drop",
             PlatformInput::Touch(_) => "touch",
         }
     }

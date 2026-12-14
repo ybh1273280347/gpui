@@ -619,6 +619,16 @@ impl Asset for ImageDecoder {
 #[derive(Clone)]
 pub enum ImageAssetLoader {}
 
+impl ImageAssetLoader {
+    pub fn load_cover(
+        path: PathBuf,
+        _target: (u32, u32),
+        cx: &mut App,
+    ) -> impl Future<Output = Result<Arc<RenderImage>, ImageCacheError>> + Send + 'static {
+        <Self as Asset>::load(Resource::Path(path.into()), cx)
+    }
+}
+
 impl Asset for ImageAssetLoader {
     type Source = Resource;
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
