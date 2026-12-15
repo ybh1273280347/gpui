@@ -6061,13 +6061,9 @@ impl Window {
         let tile = self
             .sprite_atlas
             .get_or_insert_with(AtlasKey::from(params), &mut || {
-                Ok(Some((
-                    frame_size,
-                    Cow::Borrowed(
-                        data.as_bytes(frame_index)
-                            .expect("It's the caller's job to pass a valid frame index"),
-                    ),
-                )))
+                Ok(data
+                    .upload_bytes(frame_index)
+                    .map(|bytes| (frame_size, bytes)))
             })?
             .expect("Callback above only returns Some");
 
