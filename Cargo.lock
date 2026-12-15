@@ -2450,6 +2450,7 @@ dependencies = [
  "accesskit",
  "accesskit_windows",
  "anyhow",
+ "backtrace",
  "dunce",
  "futures",
  "gpui",

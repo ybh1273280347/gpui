@@ -1,6 +1,9 @@
 use std::{
+    backtrace::Backtrace,
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
+    fs::{self, OpenOptions},
+    io::Write,
     os::windows::ffi::{OsStrExt as _, OsStringExt as _},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -8,6 +11,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -1856,14 +1860,15 @@ unsafe extern "system" fn window_procedure(
     }
     let inner = unsafe { &*ptr };
     let result = if let Some(inner) = inner.upgrade() {
-        if cfg!(debug_assertions) {
-            let inner = std::panic::AssertUnwindSafe(inner);
-            match std::panic::catch_unwind(|| { inner }.handle_msg(hwnd, msg, wparam, lparam)) {
-                Ok(result) => result,
-                Err(_) => std::process::abort(),
+        let inner = std::panic::AssertUnwindSafe(inner);
+        match std::panic::catch_unwind(|| { inner }.handle_msg(hwnd, msg, wparam, lparam)) {
+            Ok(result) => result,
+            Err(payload) => {
+                if let Err(error) = write_window_panic_report(hwnd, msg, wparam, lparam, &payload) {
+                    eprintln!("Failed to write GPUI window panic report: {error:#}");
+                }
+                std::process::abort()
             }
-        } else {
-            inner.handle_msg(hwnd, msg, wparam, lparam)
         }
     } else {
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1875,6 +1880,49 @@ unsafe extern "system" fn window_procedure(
     }
 
     result
+}
+
+fn write_window_panic_report(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    payload: &Box<dyn std::any::Any + Send>,
+) -> Result<()> {
+    let root = std::env::var_os("FOLIO_USER_DATA")
+        .or_else(|| {
+            std::env::var_os("APPDATA")
+                .map(|path| PathBuf::from(path).join("folio-gpui").into_os_string())
+        })
+        .ok_or_else(|| anyhow!("FOLIO_USER_DATA and APPDATA are unavailable"))?;
+    let directory = PathBuf::from(root).join("crash-reports");
+    fs::create_dir_all(&directory).context("creating crash report directory")?;
+    let report = directory.join("gpui-window-panic.log");
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&report)
+        .with_context(|| format!("opening {}", report.display()))?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let panic = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&'static str>().copied())
+        .unwrap_or("non-string panic payload");
+    writeln!(
+        file,
+        "\n[{timestamp}] GPUI Windows window procedure panic\nprocess_id={} thread_id={:?} hwnd={hwnd:?} message=0x{message:08X} wparam=0x{:X} lparam=0x{:X}\npanic={panic}\nbacktrace:\n{}",
+        std::process::id(),
+        std::thread::current().id(),
+        wparam.0,
+        lparam.0,
+        Backtrace::force_capture(),
+    )
+    .context("writing crash report")?;
+    file.sync_all().context("flushing crash report")
 }
 
 /// Copies the username and secret out of a credential returned by `CredReadW`.
