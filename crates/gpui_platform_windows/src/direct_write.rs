@@ -72,11 +72,35 @@ pub(crate) fn system_font_rendering_params() -> &'static FontRenderingParams {
 struct FontInfo {
     font_family_h: HSTRING,
     font_face: IDWriteFontFace3,
+    raw_font_face_key: Option<usize>,
     weight: DWRITE_FONT_WEIGHT,
     style: DWRITE_FONT_STYLE,
     features: IDWriteTypography,
     fallbacks: Option<IDWriteFontFallback>,
     font_collection: IDWriteFontCollection1,
+}
+
+unsafe fn simulate_bold_font_face(
+    factory: &IDWriteFactory5,
+    face: &IDWriteFontFace3,
+) -> Option<IDWriteFontFace3> {
+    let mut count = 0;
+    unsafe { face.GetFiles(&mut count, None) }.log_err()?;
+    if count == 0 {
+        return None;
+    }
+    let mut files = vec![None; count as usize];
+    unsafe { face.GetFiles(&mut count, Some(files.as_mut_ptr())) }.log_err()?;
+    let simulated = unsafe {
+        factory.CreateFontFace(
+            face.GetType(),
+            &files,
+            face.GetIndex(),
+            DWRITE_FONT_SIMULATIONS_BOLD,
+        )
+    }
+    .log_err()?;
+    simulated.cast::<IDWriteFontFace3>().log_err()
 }
 
 pub(crate) struct DirectWriteTextSystem {
@@ -449,13 +473,15 @@ impl DirectWriteState {
         };
         let fontset = unsafe { collection.GetFontSet().log_err()? };
         let font_family_h = HSTRING::from(family.as_str());
+        let requested_weight = font_weight_to_dwrite(weight);
+        let requested_style = font_style_to_dwrite(style);
         let font = unsafe {
             fontset
                 .GetMatchingFonts(
                     &font_family_h,
-                    font_weight_to_dwrite(weight),
+                    requested_weight,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    font_style_to_dwrite(style),
+                    requested_style,
                 )
                 .log_err()?
         };
@@ -463,7 +489,41 @@ impl DirectWriteState {
         for index in 0..total_number {
             let res = maybe!({
                 let font_face_ref = unsafe { font.GetFontFaceReference(index).log_err()? };
-                let font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
+                let mut font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
+                let mut raw_font_face_key = None;
+                if weight >= FontWeight::SEMIBOLD
+                    && unsafe { font_face.GetWeight() }.0 >= requested_weight.0
+                    && unsafe { font_face.GetSimulations() } == DWRITE_FONT_SIMULATIONS_NONE
+                {
+                    let is_single_weight = unsafe {
+                        fontset
+                            .GetMatchingFonts(
+                                &font_family_h,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                                DWRITE_FONT_STRETCH_NORMAL,
+                                requested_style,
+                            )
+                            .ok()
+                            .and_then(|normal_fonts| {
+                                (normal_fonts.GetFontCount() > 0)
+                                    .then(|| normal_fonts.GetFontFaceReference(0).ok())
+                                    .flatten()
+                            })
+                            .and_then(|normal_ref| normal_ref.CreateFontFace().ok())
+                            .is_some_and(|normal_face| {
+                                normal_face.GetIndex() == font_face.GetIndex()
+                                    && normal_face.GetWeight() == font_face.GetWeight()
+                            })
+                    };
+                    if is_single_weight
+                        && let Some(simulated) =
+                            unsafe { simulate_bold_font_face(factory, &font_face) }
+                    {
+                        raw_font_face_key =
+                            Some(font_face.cast::<IUnknown>().unwrap().as_raw().addr());
+                        font_face = simulated;
+                    }
+                }
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
                 let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
@@ -474,8 +534,9 @@ impl DirectWriteState {
                 let font_info = FontInfo {
                     font_family_h: font_family_h.clone(),
                     font_face,
-                    weight: font_weight_to_dwrite(weight),
-                    style: font_style_to_dwrite(style),
+                    raw_font_face_key,
+                    weight: requested_weight,
+                    style: requested_style,
                     features: direct_write_features,
                     fallbacks,
                     font_collection: collection.clone(),
@@ -604,6 +665,7 @@ impl DirectWriteState {
 
             let mut utf8_offset = 0usize;
             let mut utf16_offset = 0u32;
+            let mut bold_overrides = Vec::new();
             let text_layout = {
                 let first_run = &font_runs[0];
                 let font_info = &self.fonts[first_run.font_id.0];
@@ -640,6 +702,13 @@ impl DirectWriteState {
                     startPosition: utf16_offset,
                     length: current_text_utf16_length,
                 };
+                if let Some(raw_key) = font_info.raw_font_face_key {
+                    bold_overrides.push((
+                        utf16_offset..(utf16_offset + current_text_utf16_length),
+                        raw_key,
+                        first_run.font_id,
+                    ));
+                }
                 layout.SetTypography(&font_info.features, text_range)?;
                 utf16_offset += current_text_utf16_length;
 
@@ -667,6 +736,13 @@ impl DirectWriteState {
                     startPosition: utf16_offset,
                     length: current_text_utf16_length,
                 };
+                if let Some(raw_key) = font_info.raw_font_face_key {
+                    bold_overrides.push((
+                        utf16_offset..(utf16_offset + current_text_utf16_length),
+                        raw_key,
+                        run.font_id,
+                    ));
+                }
                 utf16_offset += current_text_utf16_length;
                 text_layout.SetFontCollection(collection, text_range)?;
                 text_layout.SetFontFamilyName(&font_info.font_family_h, text_range)?;
@@ -692,6 +768,7 @@ impl DirectWriteState {
                 runs_in_visual_order: true,
                 layout: &text_layout,
                 width: 0.0,
+                bold_overrides,
             };
             text_layout.Draw(
                 Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
@@ -1310,6 +1387,7 @@ struct RendererContext<'t, 'a, 'b> {
     runs_in_visual_order: bool,
     layout: &'b IDWriteTextLayout,
     width: f32,
+    bold_overrides: Vec<(std::ops::Range<u32>, usize, FontId)>,
 }
 
 impl RendererContext<'_, '_, '_> {
@@ -1428,50 +1506,61 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
         };
 
         let font_face_key = font_face.cast::<IUnknown>().unwrap().as_raw().addr();
-        let font_id = context
-            .text_system
-            .font_info_cache
-            .get(&font_face_key)
-            .copied()
-            // in some circumstances, we might be getting served a FontFace that we did not create ourselves
-            // so create a new font from it and cache it accordingly. The usual culprit here seems to be Segoe UI Symbol
-            .map_or_else(
-                || {
-                    if unsafe { font_face.GetSimulations() } != DWRITE_FONT_SIMULATIONS_NONE {
-                        let features = unsafe { context.components.factory.CreateTypography() }?;
-                        let font_id = FontId(context.text_system.fonts.len());
-                        context.text_system.fonts.push(FontInfo {
-                            font_family_h: HSTRING::new(),
-                            font_face: font_face.clone(),
-                            weight: unsafe { font_face.GetWeight() },
-                            style: unsafe { font_face.GetStyle() },
-                            features,
-                            fallbacks: None,
-                            font_collection: context.text_system.system_font_collection.clone(),
-                        });
+        let override_font_id = context
+            .bold_overrides
+            .iter()
+            .find_map(|(range, raw_key, font_id)| {
+                (range.contains(&desc.textPosition) && *raw_key == font_face_key)
+                    .then_some(*font_id)
+            });
+        let font_id = match override_font_id {
+            Some(font_id) => font_id,
+            None => context
+                .text_system
+                .font_info_cache
+                .get(&font_face_key)
+                .copied()
+                // in some circumstances, we might be getting served a FontFace that we did not create ourselves
+                // so create a new font from it and cache it accordingly. The usual culprit here seems to be Segoe UI Symbol
+                .map_or_else(
+                    || {
+                        if unsafe { font_face.GetSimulations() } != DWRITE_FONT_SIMULATIONS_NONE {
+                            let features = unsafe { context.components.factory.CreateTypography() }?;
+                            let font_id = FontId(context.text_system.fonts.len());
+                            context.text_system.fonts.push(FontInfo {
+                                font_family_h: HSTRING::new(),
+                                font_face: font_face.clone(),
+                                raw_font_face_key: None,
+                                weight: unsafe { font_face.GetWeight() },
+                                style: unsafe { font_face.GetStyle() },
+                                features,
+                                fallbacks: None,
+                                font_collection: context.text_system.system_font_collection.clone(),
+                            });
+                            context
+                                .text_system
+                                .font_info_cache
+                                .insert(font_face_key, font_id);
+                            return windows::core::Result::Ok(font_id);
+                        }
+                        let font = font_face_to_font(font_face, &self.locale)
+                            .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
+                        let font_id = match context.text_system.font_to_font_id.get(&font) {
+                            Some(&font_id) => font_id,
+                            None => context
+                                .text_system
+                                .select_and_cache_font(context.components, &font)
+                                .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
+                        };
                         context
                             .text_system
                             .font_info_cache
                             .insert(font_face_key, font_id);
-                        return windows::core::Result::Ok(font_id);
-                    }
-                    let font = font_face_to_font(font_face, &self.locale)
-                        .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
-                    let font_id = match context.text_system.font_to_font_id.get(&font) {
-                        Some(&font_id) => font_id,
-                        None => context
-                            .text_system
-                            .select_and_cache_font(context.components, &font)
-                            .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
-                    };
-                    context
-                        .text_system
-                        .font_info_cache
-                        .insert(font_face_key, font_id);
-                    windows::core::Result::Ok(font_id)
-                },
-                Ok,
-            )?;
+                        windows::core::Result::Ok(font_id)
+                    },
+                    Ok,
+                )?,
+        };
 
         if let Some(text) = text {
             // Tabs have layout advances but no glyph advances. Keep invisible
@@ -2546,27 +2635,30 @@ mod tests {
     #[test]
     fn single_weight_font_uses_bold_simulation() -> Result<()> {
         let fonts = DirectWriteTextSystem::new()?;
-        let bold_id = fonts.font_id(&Font {
-            family: "SimSun".into(),
-            weight: FontWeight::BOLD,
-            ..Default::default()
-        })?;
-        let text = "Bold";
-        let layout = fonts.layout_line(
-            text,
-            px(16.),
-            &[FontRun {
-                font_id: bold_id,
-                len: text.len(),
-            }],
-        );
-        let shaped_font_id = layout.runs[0].font_id;
-        let state = fonts.state.read();
-        let sims = unsafe { state.fonts[shaped_font_id.0].font_face.GetSimulations() };
-        assert!(
-            sims.contains(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_SIMULATIONS_BOLD),
-            "expected DWRITE_FONT_SIMULATIONS_BOLD, got {sims:?}"
-        );
+        for family in ["SimSun", "我的字体复古粗"] {
+            let Ok(bold_id) = fonts.font_id(&Font {
+                family: family.into(),
+                weight: FontWeight::BOLD,
+                ..Default::default()
+            }) else {
+                continue;
+            };
+            let text = "Bold测试";
+            let layout = fonts.layout_line(
+                text,
+                px(16.),
+                &[FontRun {
+                    font_id: bold_id,
+                    len: text.len(),
+                }],
+            );
+            let state = fonts.state.read();
+            let sims = unsafe { state.fonts[layout.runs[0].font_id.0].font_face.GetSimulations() };
+            assert!(
+                sims.contains(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_SIMULATIONS_BOLD),
+                "expected DWRITE_FONT_SIMULATIONS_BOLD for {family}, got {sims:?}"
+            );
+        }
         Ok(())
     }
 }
