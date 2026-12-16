@@ -72,6 +72,8 @@ pub(crate) fn system_font_rendering_params() -> &'static FontRenderingParams {
 struct FontInfo {
     font_family_h: HSTRING,
     font_face: IDWriteFontFace3,
+    weight: DWRITE_FONT_WEIGHT,
+    style: DWRITE_FONT_STYLE,
     features: IDWriteTypography,
     fallbacks: Option<IDWriteFontFallback>,
     font_collection: IDWriteFontCollection1,
@@ -472,6 +474,8 @@ impl DirectWriteState {
                 let font_info = FontInfo {
                     font_family_h: font_family_h.clone(),
                     font_face,
+                    weight: font_weight_to_dwrite(weight),
+                    style: font_style_to_dwrite(style),
                     features: direct_write_features,
                     fallbacks,
                     font_collection: collection.clone(),
@@ -609,8 +613,8 @@ impl DirectWriteState {
                     .CreateTextFormat(
                         &font_info.font_family_h,
                         collection,
-                        font_info.font_face.GetWeight(),
-                        font_info.font_face.GetStyle(),
+                        font_info.weight,
+                        font_info.style,
                         DWRITE_FONT_STRETCH_NORMAL,
                         font_size.as_f32(),
                         &components.locale,
@@ -672,8 +676,8 @@ impl DirectWriteState {
                     font_size.as_f32()
                 };
                 text_layout.SetFontSize(font_size, text_range)?;
-                text_layout.SetFontStyle(font_info.font_face.GetStyle(), text_range)?;
-                text_layout.SetFontWeight(font_info.font_face.GetWeight(), text_range)?;
+                text_layout.SetFontStyle(font_info.style, text_range)?;
+                text_layout.SetFontWeight(font_info.weight, text_range)?;
                 text_layout.SetTypography(&font_info.features, text_range)?;
 
                 break_ligatures = !break_ligatures;
@@ -1433,6 +1437,24 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             // so create a new font from it and cache it accordingly. The usual culprit here seems to be Segoe UI Symbol
             .map_or_else(
                 || {
+                    if unsafe { font_face.GetSimulations() } != DWRITE_FONT_SIMULATIONS_NONE {
+                        let features = unsafe { context.components.factory.CreateTypography() }?;
+                        let font_id = FontId(context.text_system.fonts.len());
+                        context.text_system.fonts.push(FontInfo {
+                            font_family_h: HSTRING::new(),
+                            font_face: font_face.clone(),
+                            weight: unsafe { font_face.GetWeight() },
+                            style: unsafe { font_face.GetStyle() },
+                            features,
+                            fallbacks: None,
+                            font_collection: context.text_system.system_font_collection.clone(),
+                        });
+                        context
+                            .text_system
+                            .font_info_cache
+                            .insert(font_face_key, font_id);
+                        return windows::core::Result::Ok(font_id);
+                    }
                     let font = font_face_to_font(font_face, &self.locale)
                         .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
                     let font_id = match context.text_system.font_to_font_id.get(&font) {
@@ -2519,5 +2541,32 @@ mod tests {
         converter.reset("é");
         assert_eq!(converter.utf8_ix_for_utf16_ix(1), 2);
         assert_eq!(converter.utf16_to_utf8.capacity(), capacity);
+    }
+
+    #[test]
+    fn single_weight_font_uses_bold_simulation() -> Result<()> {
+        let fonts = DirectWriteTextSystem::new()?;
+        let bold_id = fonts.font_id(&Font {
+            family: "SimSun".into(),
+            weight: FontWeight::BOLD,
+            ..Default::default()
+        })?;
+        let text = "Bold";
+        let layout = fonts.layout_line(
+            text,
+            px(16.),
+            &[FontRun {
+                font_id: bold_id,
+                len: text.len(),
+            }],
+        );
+        let shaped_font_id = layout.runs[0].font_id;
+        let state = fonts.state.read();
+        let sims = unsafe { state.fonts[shaped_font_id.0].font_face.GetSimulations() };
+        assert!(
+            sims.contains(windows::Win32::Graphics::DirectWrite::DWRITE_FONT_SIMULATIONS_BOLD),
+            "expected DWRITE_FONT_SIMULATIONS_BOLD, got {sims:?}"
+        );
+        Ok(())
     }
 }
