@@ -9,6 +9,8 @@ use anyhow::{Context, Result};
 use gpui_util::{ResultExt, collections::FxHashMap, maybe};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};
 use smallvec::SmallVec;
+use unicode_script::{Script, UnicodeScript};
+use unicode_segmentation::UnicodeSegmentation;
 use windows::{
     Win32::{
         Foundation::*,
@@ -136,6 +138,7 @@ struct DirectWriteState {
     font_info_cache: FxHashMap<usize, FontId>,
     tab_intervals: FxHashMap<(FontId, Pixels), Pixels>,
     cjk_font_scale: f32,
+    latin_font_scale: f32,
     layout_line_scratch: Vec<u16>,
     glyph_utf16_starts_scratch: Vec<usize>,
     run_order_scratch: Vec<(f32, usize)>,
@@ -192,6 +195,7 @@ impl DirectWriteTextSystem {
                 font_info_cache: FxHashMap::default(),
                 tab_intervals: FxHashMap::default(),
                 cjk_font_scale: 1.0,
+                latin_font_scale: 1.0,
                 layout_line_scratch: Vec::new(),
                 glyph_utf16_starts_scratch: Vec::new(),
                 run_order_scratch: Vec::new(),
@@ -202,6 +206,12 @@ impl DirectWriteTextSystem {
 }
 
 impl PlatformTextSystem for DirectWriteTextSystem {
+    fn set_latin_font_scale(&self, scale: f32) -> bool {
+        assert!(scale.is_finite() && scale > 0.0);
+        let mut state = self.state.write();
+        std::mem::replace(&mut state.latin_font_scale, scale) != scale
+    }
+
     fn set_cjk_font_scale(&self, scale: f32) -> bool {
         assert!(scale.is_finite() && scale > 0.0);
         let mut state = self.state.write();
@@ -770,34 +780,51 @@ impl DirectWriteState {
 
             let cjk_size =
                 (self.cjk_font_scale != 1.0).then(|| font_size.as_f32() * self.cjk_font_scale);
-            if let Some(size) = cjk_size {
+            let latin_size =
+                (self.latin_font_scale != 1.0).then(|| font_size.as_f32() * self.latin_font_scale);
+            if cjk_size.is_some() || latin_size.is_some() {
                 let mut offset = 0;
-                let mut start = None;
-                // The sentinel closes a trailing range. DirectWrite indexes UTF-16 units.
-                for ch in text.chars().chain(['\0']) {
-                    if matches!(ch as u32,
+                let mut start = 0;
+                let mut active_size = None;
+                // DirectWrite indexes UTF-16. The sentinel closes a trailing scaled range.
+                for cluster in text.graphemes(true).chain(["\0"]) {
+                    let ch = cluster.chars().next().unwrap();
+                    let size = if matches!(ch as u32,
                         0x2E80..=0x2FDF | 0x3000..=0x312F | 0x3130..=0x318F |
                         0x31A0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF |
                         0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF01..=0xFF60 |
                         0xFFE0..=0xFFE6 | 0x20000..=0x323AF
                     ) {
-                        start.get_or_insert(offset);
-                    } else if let Some(first) = start.take() {
-                        text_layout.SetFontSize(
-                            size,
-                            DWRITE_TEXT_RANGE {
-                                startPosition: first,
-                                length: offset - first,
-                            },
-                        )?;
+                        cjk_size
+                    } else if (ch == ' ' || ch.is_ascii_graphic()
+                        || (ch.is_alphabetic() && ch.script() == Script::Latin))
+                        && !cluster.contains(['\u{fe0f}', '\u{20e3}'])
+                    {
+                        latin_size
+                    } else {
+                        None
+                    };
+                    if size != active_size {
+                        if let Some(previous) = active_size {
+                            text_layout.SetFontSize(
+                                previous,
+                                DWRITE_TEXT_RANGE {
+                                    startPosition: start,
+                                    length: offset - start,
+                                },
+                            )?;
+                        }
+                        active_size = size;
+                        start = offset;
                     }
-                    offset += ch.len_utf16() as u32;
+                    offset += cluster.encode_utf16().count() as u32;
                 }
             }
             self.index_converter.reset(text);
             self.run_order_scratch.clear();
             let mut renderer_context = RendererContext {
                 cjk_size,
+                latin_size,
                 text_system: self,
                 components,
                 runs: Vec::new(),
@@ -1418,6 +1445,7 @@ impl TextRenderer {
 
 struct RendererContext<'t, 'a, 'b> {
     cjk_size: Option<f32>,
+    latin_size: Option<f32>,
     text_system: &'t mut DirectWriteState,
     components: &'a DirectWriteComponents,
     runs: Vec<ShapedRun>,
@@ -1719,7 +1747,10 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 (baselineoriginx, baselineoriginx + advance)
             };
             context.width = context.width.max(right);
-            let size = context.cjk_size.filter(|size| *size == glyphrun.fontEmSize);
+            let size = [context.cjk_size, context.latin_size]
+                .into_iter()
+                .flatten()
+                .find(|size| *size == glyphrun.fontEmSize);
             let glyphs = glyphs.with_font_size(size.map(px));
             context.push_run(left, ShapedRun { font_id, glyphs });
         }
@@ -2100,6 +2131,38 @@ mod tests {
     };
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+
+    #[test]
+    fn latin_scale_keeps_chinese_and_emoji_at_base_size() -> Result<()> {
+        let system = Arc::new(TextSystem::new(Arc::new(DirectWriteTextSystem::new()?)));
+        let window = WindowTextSystem::new(system.clone());
+        let layout = |text: &str| {
+            let run = TextRun {
+                len: text.len(),
+                font: gpui::font("Segoe UI"),
+                ..Default::default()
+            };
+            window.layout_line(text, px(16.), &[run], None)
+        };
+        let chinese = layout("中文，");
+        let latin = layout("A 1!");
+        system.set_latin_font_scale(1.25);
+        assert_eq!(layout("中文，").width, chinese.width);
+        assert!(layout("A 1!").width > latin.width);
+        assert_eq!(layout("é").runs[0].glyphs.font_size(), Some(px(20.)));
+        assert_eq!(layout(" ").runs[0].glyphs.font_size(), Some(px(20.)));
+        assert_eq!(layout("!").runs[0].glyphs.font_size(), Some(px(20.)));
+        assert_eq!(layout("1").runs[0].glyphs.font_size(), Some(px(20.)));
+        assert_eq!(layout("1️⃣").runs[0].glyphs.font_size(), None);
+        assert_eq!(layout("Ω").runs[0].glyphs.font_size(), None);
+        let mixed = layout("中😀A");
+        assert_eq!(mixed.runs[0].glyphs.font_size(), None);
+        assert_eq!(mixed.runs[1].glyphs.font_size(), None);
+        assert_eq!(mixed.runs.last().unwrap().glyphs.font_size(), Some(px(20.)));
+        system.set_latin_font_scale(1.);
+        assert_eq!(layout("A 1!").width, latin.width);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires SimSun and Microsoft YaHei"]

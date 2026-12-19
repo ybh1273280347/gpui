@@ -42,6 +42,8 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Added
 
+- gpui: `TextSystem::set_latin_font_scale` scales Latin text relative to the base font size on Windows.
+
 ### Changed
 
 ### Fixed

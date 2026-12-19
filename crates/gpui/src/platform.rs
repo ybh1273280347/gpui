@@ -1674,6 +1674,11 @@ pub trait PlatformTextSystem: Send + Sync {
         false
     }
 
+    /// Returns whether the backend changed its Latin layout scale.
+    fn set_latin_font_scale(&self, _scale: f32) -> bool {
+        false
+    }
+
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
     fn font_data(&self, _font_id: FontId) -> Result<(Vec<u8>, u32)> {
         Err(anyhow::anyhow!("font data export is unavailable on this backend"))

@@ -333,6 +333,14 @@ impl TextSystem {
         }
     }
 
+    /// Scale Latin letters, ASCII digits, punctuation and spaces on DirectWrite.
+    pub fn set_latin_font_scale(&self, scale: f32) {
+        if self.platform_text_system.set_latin_font_scale(scale) {
+            self.wrapper_pool.lock().clear();
+            self.font_generation.fetch_add(1, Ordering::Release);
+        }
+    }
+
     /// Takes the receiver for missing-glyph reports.
     ///
     /// Only one receiver is available for each text system. Returns `None` when
