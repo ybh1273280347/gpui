@@ -46,6 +46,7 @@ use windows::Win32::Graphics::Gdi::{RDW_INVALIDATE, RedrawWindow};
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    frame_due: Arc<parking_lot::Mutex<Option<std::time::Instant>>>,
     /// Whether the window was presentable at the last vsync. Only the vsync
     /// thread uses it.
     presentable: AtomicBool,
@@ -493,7 +494,9 @@ impl WindowsPlatform {
                     };
                     for hwnd in all_windows.read().iter() {
                         let presentable = is_window_presentable(hwnd.as_raw());
-                        if hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable {
+                        let changed =
+                            hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable;
+                        if changed {
                             unsafe {
                                 PostMessageW(
                                     Some(hwnd.as_raw()),
@@ -504,14 +507,22 @@ impl WindowsPlatform {
                             }
                             .log_err();
                         }
+                        if !presentable {
+                            hwnd.frame_signal.take();
+                            continue;
+                        }
+                        // Always deliver the first frame after showing/restoring,
+                        // including when returning from another virtual desktop.
+                        if !changed
+                            && !hwnd
+                                .frame_due
+                                .lock()
+                                .is_some_and(|due| due <= std::time::Instant::now())
+                        {
+                            continue;
+                        }
                         if let Some(signal_at) = signal_at {
-                            if presentable {
-                                hwnd.frame_signal.record(signal_at, signal_source);
-                            } else {
-                                // Hidden, minimized or cloaked windows may not
-                                // paint until shown, so don't latch a signal.
-                                hwnd.frame_signal.take();
-                            }
+                            hwnd.frame_signal.record(signal_at, signal_source);
                         }
                         #[cfg(feature = "frame-bench")]
                         gpui::frame_bench::REDRAW.fetch_add(1, Ordering::Relaxed);
@@ -790,6 +801,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            frame_due: window.state.frame_due.clone(),
             presentable: AtomicBool::new(false),
         });
 

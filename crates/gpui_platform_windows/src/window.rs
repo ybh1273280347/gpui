@@ -63,6 +63,9 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    // Cleared by the UI thread when it starts handling a frame. Until then
+    // even a lost or coalesced invalidation gets another chance next vsync.
+    pub(crate) frame_due: Arc<parking_lot::Mutex<Option<Instant>>>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -179,6 +182,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_due: Default::default(),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -992,6 +996,21 @@ impl PlatformWindow for WindowsWindow {
 
     fn is_fullscreen(&self) -> bool {
         self.state.is_fullscreen()
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let due = self.state.frame_due.clone();
+        Some(Rc::new(move || *due.lock() = Some(Instant::now())))
+    }
+
+    fn schedule_frame(&self) {
+        *self.state.frame_due.lock() = Some(Instant::now());
+    }
+
+    fn schedule_frame_at(&self, deadline: Instant) -> bool {
+        let mut due = self.state.frame_due.lock();
+        *due = Some(due.map_or(deadline, |earlier| earlier.min(deadline)));
+        true
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {

@@ -46,6 +46,8 @@ renames **Unreleased** to the version and date, and starts a new empty
 
 ### Changed
 
+- Windows: Skip idle redraw requests and wait for capped scene animations to become due.
+
 ### Fixed
 
 - gpui: Respect default font fallbacks and apply CJK scaling to DirectWrite layout and painting.

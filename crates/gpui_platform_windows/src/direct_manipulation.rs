@@ -105,9 +105,14 @@ impl DirectManipulationHandler {
         }
     }
 
-    pub fn update(&self) {
+    /// Manual updates must continue through the gesture and its inertia.
+    pub fn update(&self) -> bool {
         unsafe {
             self.update_manager.Update(None).log_err();
+            matches!(
+                self.viewport.GetStatus().log_err(),
+                Some(DIRECTMANIPULATION_RUNNING | DIRECTMANIPULATION_INERTIA)
+            )
         }
     }
 

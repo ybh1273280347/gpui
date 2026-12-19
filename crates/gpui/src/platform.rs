@@ -1416,6 +1416,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
     fn draw(&self, scene: &Scene);
     fn schedule_frame(&self) {}
+    /// Arm a future frame when only a capped scene animation is running.
+    /// Return true if armed. An immediate request must take precedence.
+    fn schedule_frame_at(&self, _deadline: Instant) -> bool {
+        false
+    }
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
     fn is_subpixel_rendering_supported(&self) -> bool;
 

@@ -2234,6 +2234,7 @@ impl Window {
                 if draw_in_progress() {
                     log::debug!("deferring re-entrant window draw request");
                     deferred_force_render |= request_frame_options.force_render;
+                    invalidator.wake_platform();
                     #[cfg(feature = "profiler")]
                     profiler::journal::record_reentrant_frame_skipped(window_id, Instant::now());
                     return;
@@ -2398,12 +2399,24 @@ impl Window {
                         .log_err();
                 }
 
+                let mut scheduled_at_deadline = false;
                 handle
                     .update(&mut cx, |_, window, _| {
-                        if window.invalidator.is_dirty()
+                        let immediate = window.invalidator.is_dirty()
                             || !window.next_frame_callbacks.borrow().is_empty()
-                            || window.scene_animation_interval.get().is_some()
+                            || window.needs_present.get()
+                            || high_rate_input;
+                        let interval = window.scene_animation_interval.get();
+                        if !immediate
+                            && let Some(interval) = interval.filter(|d| !d.is_zero())
+                            && let Some(last) = frame_pacer.last_frame
                         {
+                            // Reuse the pacer's phase so fractional refresh slots survive.
+                            scheduled_at_deadline = window.platform_window.schedule_frame_at(
+                                last + interval.saturating_sub(FRAME_INTERVAL_TOLERANCE),
+                            );
+                        }
+                        if !scheduled_at_deadline && (immediate || interval.is_some()) {
                             window.platform_window.schedule_frame();
                         }
                     })
@@ -2422,7 +2435,7 @@ impl Window {
                 // source explicitly.
                 if invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
-                    || scene_animation_interval.get().is_some()
+                    || (!scheduled_at_deadline && scene_animation_interval.get().is_some())
                 {
                     invalidator.wake_platform();
                 }
@@ -4395,7 +4408,10 @@ impl Window {
     #[profiling::function]
     fn present(&mut self) {
         #[cfg(feature = "frame-bench")]
-        crate::frame_bench::PRESENTS.lock().unwrap().push(std::time::Instant::now());
+        crate::frame_bench::PRESENTS
+            .lock()
+            .unwrap()
+            .push(std::time::Instant::now());
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]

@@ -1369,6 +1369,7 @@ impl WindowsWindowInner {
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
         self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        *self.state.frame_due.lock() = Some(std::time::Instant::now());
         None
     }
 
@@ -1381,16 +1382,17 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
+            // loop until the in-progress draw unwinds. Re-arm the deferred frame.
+            *self.state.frame_due.lock() = Some(std::time::Instant::now());
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        self.state.frame_due.lock().take();
 
-        self.state.direct_manipulation.update();
+        if self.state.direct_manipulation.update() {
+            *self.state.frame_due.lock() = Some(std::time::Instant::now());
+        }
 
         let events = self.state.direct_manipulation.drain_events();
         if !events.is_empty() {
