@@ -66,6 +66,7 @@ pub struct WindowsWindowState {
     // Cleared by the UI thread when it starts handling a frame. Until then
     // even a lost or coalesced invalidation gets another chance next vsync.
     pub(crate) frame_due: Arc<parking_lot::Mutex<Option<Instant>>>,
+    pub(crate) handling_frame: Cell<bool>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -183,6 +184,7 @@ impl WindowsWindowState {
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
             frame_due: Default::default(),
+            handling_frame: Cell::new(false),
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -1004,7 +1006,12 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn schedule_frame(&self) {
-        *self.state.frame_due.lock() = Some(Instant::now());
+        // App::flush_effects can still see the current dirty view when GPUI
+        // reads power state. The frame waker re-arms any outstanding demand
+        // after drawing, including requests made during this callback.
+        if !self.state.handling_frame.get() {
+            *self.state.frame_due.lock() = Some(Instant::now());
+        }
     }
 
     fn schedule_frame_at(&self, deadline: Instant) -> bool {

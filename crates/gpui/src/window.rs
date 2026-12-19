@@ -2357,7 +2357,7 @@ impl Window {
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
-                let needs_present = request_frame_options.require_presentation
+                let should_present = request_frame_options.require_presentation
                     || needs_present.get()
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
@@ -2387,7 +2387,7 @@ impl Window {
                             })
                             .log_err();
                     })
-                } else if needs_present {
+                } else if should_present {
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
@@ -2399,13 +2399,14 @@ impl Window {
                         .log_err();
                 }
 
+                let keep_presenting = cfg!(target_os = "windows") && high_rate_input;
                 let mut scheduled_at_deadline = false;
                 handle
                     .update(&mut cx, |_, window, _| {
                         let immediate = window.invalidator.is_dirty()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.needs_present.get()
-                            || high_rate_input;
+                            || keep_presenting;
                         let interval = window.scene_animation_interval.get();
                         if !immediate
                             && let Some(interval) = interval.filter(|d| !d.is_zero())
@@ -2435,6 +2436,8 @@ impl Window {
                 // source explicitly.
                 if invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
+                    || needs_present.get()
+                    || keep_presenting
                     || (!scheduled_at_deadline && scene_animation_interval.get().is_some())
                 {
                     invalidator.wake_platform();
