@@ -238,6 +238,7 @@ pub struct TextSystem {
     raster_bounds: RwLock<FxHashMap<RenderGlyphParams, Bounds<DevicePixels>>>,
     wrapper_pool: Mutex<FxHashMap<FontIdWithSize, Vec<CharWidthCache>>>,
     fallback_font_stack: SmallVec<[Font; 2]>,
+    default_font_fallbacks: RwLock<Option<FontFallbacks>>,
     font_generation: Arc<AtomicUsize>,
     missing_glyph_reporter: Arc<MissingGlyphReporter>,
     missing_glyph_receiver: Mutex<Option<MissingGlyphReceiver>>,
@@ -275,6 +276,7 @@ impl TextSystem {
                 font("Arial"), // macOS, Windows
             ],
             font_generation: Arc::default(),
+            default_font_fallbacks: RwLock::default(),
             missing_glyph_reporter: Arc::new(MissingGlyphReporter {
                 generation: missing_glyph_generation.clone(),
                 sender,
@@ -313,9 +315,23 @@ impl TextSystem {
         self.platform_text_system.font_data(font_id)
     }
 
-    pub fn set_default_font_fallbacks(&self, _fallbacks: Option<FontFallbacks>) {}
+    /// Set the fallback list for fonts without an explicit list.
+    pub fn set_default_font_fallbacks(&self, fallbacks: Option<FontFallbacks>) {
+        let mut current = self.default_font_fallbacks.write();
+        if *current != fallbacks {
+            *current = fallbacks;
+            self.wrapper_pool.lock().clear();
+            self.font_generation.fetch_add(1, Ordering::Release);
+        }
+    }
 
-    pub fn set_cjk_font_scale(&self, _scale: f32) {}
+    /// Scale CJK glyphs relative to the base size on DirectWrite.
+    pub fn set_cjk_font_scale(&self, scale: f32) {
+        if self.platform_text_system.set_cjk_font_scale(scale) {
+            self.wrapper_pool.lock().clear();
+            self.font_generation.fetch_add(1, Ordering::Release);
+        }
+    }
 
     /// Takes the receiver for missing-glyph reports.
     ///
@@ -360,6 +376,16 @@ impl TextSystem {
     ///
     /// Panics if the font and none of the fallbacks can be resolved.
     pub fn resolve_font(&self, font: &Font) -> FontId {
+        let mut effective;
+        let font = if font.fallbacks.is_none()
+            && let Some(fallbacks) = self.default_font_fallbacks.read().clone()
+        {
+            effective = font.clone();
+            effective.fallbacks = Some(fallbacks);
+            &effective
+        } else {
+            font
+        };
         if let Some(CachedFont::Direct(font_id) | CachedFont::Fallback(font_id)) =
             self.font_ids_by_font.read().get(font)
         {
@@ -621,7 +647,12 @@ impl TextSystem {
             if let Some(font_id) = lookup_font(font) {
                 Some(font_id)
             } else {
-                let font_id = self.fallback_font_stack.iter().find_map(lookup_font);
+                let font_id = self.fallback_font_stack.iter().find_map(|candidate| {
+                    lookup_font(&Font {
+                        fallbacks: font.fallbacks.clone(),
+                        ..candidate.clone()
+                    })
+                });
                 if let Some(font_id) = font_id {
                     font_ids.with_upgraded(|font_ids| {
                         font_ids.insert(font.clone(), CachedFont::Fallback(font_id));

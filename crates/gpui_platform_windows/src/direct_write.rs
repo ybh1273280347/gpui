@@ -135,6 +135,7 @@ struct DirectWriteState {
     font_to_font_id: FxHashMap<Font, FontId>,
     font_info_cache: FxHashMap<usize, FontId>,
     tab_intervals: FxHashMap<(FontId, Pixels), Pixels>,
+    cjk_font_scale: f32,
     layout_line_scratch: Vec<u16>,
     glyph_utf16_starts_scratch: Vec<usize>,
     run_order_scratch: Vec<(f32, usize)>,
@@ -190,6 +191,7 @@ impl DirectWriteTextSystem {
                 font_to_font_id: FxHashMap::default(),
                 font_info_cache: FxHashMap::default(),
                 tab_intervals: FxHashMap::default(),
+                cjk_font_scale: 1.0,
                 layout_line_scratch: Vec::new(),
                 glyph_utf16_starts_scratch: Vec::new(),
                 run_order_scratch: Vec::new(),
@@ -200,6 +202,12 @@ impl DirectWriteTextSystem {
 }
 
 impl PlatformTextSystem for DirectWriteTextSystem {
+    fn set_cjk_font_scale(&self, scale: f32) -> bool {
+        assert!(scale.is_finite() && scale > 0.0);
+        let mut state = self.state.write();
+        std::mem::replace(&mut state.cjk_font_scale, scale) != scale
+    }
+
     fn font_data(&self, id: FontId) -> Result<(Vec<u8>, u32)> {
         let state = self.state.read();
         let face = &state.fonts[id.0].font_face;
@@ -630,6 +638,7 @@ impl DirectWriteState {
                 run.glyphs.translate(text_offset, layout.width);
                 if let Some(last) = layout.runs.last_mut()
                     && last.font_id == run.font_id
+                    && last.glyphs.font_size() == run.glyphs.font_size()
                 {
                     last.glyphs.append(&mut run.glyphs);
                 } else {
@@ -759,9 +768,36 @@ impl DirectWriteState {
                 break_ligatures = !break_ligatures;
             }
 
+            let cjk_size =
+                (self.cjk_font_scale != 1.0).then(|| font_size.as_f32() * self.cjk_font_scale);
+            if let Some(size) = cjk_size {
+                let mut offset = 0;
+                let mut start = None;
+                // The sentinel closes a trailing range. DirectWrite indexes UTF-16 units.
+                for ch in text.chars().chain(['\0']) {
+                    if matches!(ch as u32,
+                        0x2E80..=0x2FDF | 0x3000..=0x312F | 0x3130..=0x318F |
+                        0x31A0..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF |
+                        0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFF01..=0xFF60 |
+                        0xFFE0..=0xFFE6 | 0x20000..=0x323AF
+                    ) {
+                        start.get_or_insert(offset);
+                    } else if let Some(first) = start.take() {
+                        text_layout.SetFontSize(
+                            size,
+                            DWRITE_TEXT_RANGE {
+                                startPosition: first,
+                                length: offset - first,
+                            },
+                        )?;
+                    }
+                    offset += ch.len_utf16() as u32;
+                }
+            }
             self.index_converter.reset(text);
             self.run_order_scratch.clear();
             let mut renderer_context = RendererContext {
+                cjk_size,
                 text_system: self,
                 components,
                 runs: Vec::new(),
@@ -1381,6 +1417,7 @@ impl TextRenderer {
 }
 
 struct RendererContext<'t, 'a, 'b> {
+    cjk_size: Option<f32>,
     text_system: &'t mut DirectWriteState,
     components: &'a DirectWriteComponents,
     runs: Vec<ShapedRun>,
@@ -1682,6 +1719,8 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 (baselineoriginx, baselineoriginx + advance)
             };
             context.width = context.width.max(right);
+            let size = context.cjk_size.filter(|size| *size == glyphrun.fontEmSize);
+            let glyphs = glyphs.with_font_size(size.map(px));
             context.push_run(left, ShapedRun { font_id, glyphs });
         }
         Ok(())
@@ -2061,6 +2100,42 @@ mod tests {
     };
     use std::sync::Arc;
     use windows::Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS};
+
+    #[test]
+    #[ignore = "requires SimSun and Microsoft YaHei"]
+    fn cjk_settings_relayout_cached_panel_text() -> Result<()> {
+        let system = Arc::new(TextSystem::new(Arc::new(DirectWriteTextSystem::new()?)));
+        let window = WindowTextSystem::new(system.clone());
+        let text = "A中文，B";
+        let mut run = TextRun {
+            len: text.len(),
+            font: gpui::font("Segoe UI"),
+            ..Default::default()
+        };
+        let song = gpui::FontFallbacks::from_fonts(vec!["SimSun".into()]);
+        system.set_default_font_fallbacks(Some(song.clone()));
+        let original = window.layout_line(text, px(16.), &[run.clone()], None);
+        system.set_default_font_fallbacks(Some(gpui::FontFallbacks::from_fonts(vec![
+            "Microsoft YaHei".into(),
+        ])));
+        let changed = window.layout_line(text, px(16.), &[run.clone()], None);
+        assert_ne!(original.runs[1].font_id, changed.runs[1].font_id);
+        run.font.fallbacks = Some(song);
+        let explicit = window.layout_line(text, px(16.), &[run.clone()], None);
+        assert_eq!(original.runs[1].font_id, explicit.runs[1].font_id);
+        system.set_cjk_font_scale(1.25);
+        let scaled = window.layout_line(text, px(16.), &[run.clone()], None);
+        assert_eq!(scaled.runs[0].glyphs.font_size(), None);
+        assert_eq!(scaled.runs[1].glyphs.font_size(), Some(px(20.)));
+        assert_eq!(scaled.runs.last().unwrap().glyphs.font_size(), None);
+        assert!(scaled.width > explicit.width);
+        system.set_cjk_font_scale(1.0);
+        assert_eq!(
+            window.layout_line(text, px(16.), &[run], None).width,
+            explicit.width
+        );
+        Ok(())
+    }
 
     #[test]
     fn tab_intervals_are_cached_by_font_and_size() -> Result<()> {

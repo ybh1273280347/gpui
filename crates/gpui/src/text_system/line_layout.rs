@@ -47,6 +47,7 @@ pub struct ShapedRun {
 pub struct ShapedGlyphs {
     glyphs: Vec<ShapedGlyph>,
     order: GlyphIndexOrder,
+    font_size: Option<Pixels>,
 }
 
 /// Order of source byte indices when visiting glyphs in paint order.
@@ -86,6 +87,17 @@ impl GlyphIndexOrder {
 }
 
 impl ShapedGlyphs {
+    /// Actual size used by the shaper when it differs from the line size.
+    pub fn font_size(&self) -> Option<Pixels> {
+        self.font_size
+    }
+
+    /// Keep the shaped size with the glyphs, including in textless layouts.
+    pub fn with_font_size(mut self, size: Option<Pixels>) -> Self {
+        self.font_size = size;
+        self
+    }
+
     /// Reuse a glyph buffer, scanning its indices in paint order to classify their order.
     pub fn from_vec(glyphs: Vec<ShapedGlyph>) -> Self {
         let mut order = GlyphIndexOrder::Constant;
@@ -95,7 +107,11 @@ impl ShapedGlyphs {
                 break;
             }
         }
-        Self { glyphs, order }
+        Self {
+            glyphs,
+            order,
+            font_size: None,
+        }
     }
 
     /// Create an empty sequence with room for at least `capacity` glyphs.
@@ -103,6 +119,7 @@ impl ShapedGlyphs {
         Self {
             glyphs: Vec::with_capacity(capacity),
             order: GlyphIndexOrder::Constant,
+            font_size: None,
         }
     }
 
@@ -160,8 +177,8 @@ impl ShapedGlyphs {
                 (left, right)
             }
             GlyphIndexOrder::Unordered => {
-                let mut left = Self::default();
-                let mut right = Self::default();
+                let mut left = Self::default().with_font_size(self.font_size);
+                let mut right = Self::default().with_font_size(self.font_size);
                 for glyph in self.iter() {
                     if glyph.index < byte_index {
                         left.push(glyph.clone());
@@ -183,10 +200,12 @@ impl ShapedGlyphs {
             Self {
                 glyphs: left.to_vec(),
                 order: order(left),
+                font_size: self.font_size,
             },
             Self {
                 glyphs: right.iter().map(rebase).collect(),
                 order: order(right),
+                font_size: self.font_size,
             },
         )
     }
