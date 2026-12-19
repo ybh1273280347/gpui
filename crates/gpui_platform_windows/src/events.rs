@@ -312,6 +312,8 @@ impl WindowsWindowInner {
     }
 
     fn handle_paint_msg(&self, handle: HWND) -> Option<isize> {
+        #[cfg(feature = "frame-bench")]
+        gpui::frame_bench::PAINT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.draw_window(handle, false)
     }
 

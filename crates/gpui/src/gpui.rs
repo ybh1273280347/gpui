@@ -21,6 +21,17 @@ pub extern crate subsecond;
 extern crate self as gpui;
 
 pub mod colors;
+/// Process-wide counters for the standalone Windows frame benchmark.
+#[cfg(feature = "frame-bench")]
+pub mod frame_bench {
+    use std::sync::{Mutex, atomic::AtomicU64};
+    pub static VSYNC: AtomicU64 = AtomicU64::new(0);
+    pub static REDRAW: AtomicU64 = AtomicU64::new(0);
+    pub static PAINT: AtomicU64 = AtomicU64::new(0);
+    pub static REQUEST: AtomicU64 = AtomicU64::new(0);
+    pub static DRAW: AtomicU64 = AtomicU64::new(0);
+    pub static PRESENTS: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+}
 pub mod prelude;
 pub mod profiler;
 

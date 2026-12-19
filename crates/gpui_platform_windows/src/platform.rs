@@ -479,6 +479,8 @@ impl WindowsPlatform {
                 let vsync_provider = VSyncProvider::new();
                 loop {
                     let signal_source = vsync_provider.wait_for_vsync();
+                    #[cfg(feature = "frame-bench")]
+                    gpui::frame_bench::VSYNC.fetch_add(1, Ordering::Relaxed);
                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -511,6 +513,8 @@ impl WindowsPlatform {
                                 hwnd.frame_signal.take();
                             }
                         }
+                        #[cfg(feature = "frame-bench")]
+                        gpui::frame_bench::REDRAW.fetch_add(1, Ordering::Relaxed);
                         unsafe {
                             RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
                                 .ok()

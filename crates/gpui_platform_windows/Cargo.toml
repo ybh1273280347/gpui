@@ -15,6 +15,7 @@ path = "src/gpui_platform_windows.rs"
 doctest = false
 
 [features]
+frame-bench = ["gpui/frame-bench"]
 default = ["gpui/default", "d3d11"]
 # Without a renderer, the Windows platform can run headless but cannot open windows.
 d3d11 = ["dep:gpui_renderer_d3d11"]

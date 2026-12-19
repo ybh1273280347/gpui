@@ -16,6 +16,7 @@ categories = ["gui"]
 workspace = true
 
 [features]
+frame-bench = []
 default = ["font-kit", "wayland", "x11", "windows-manifest"]
 test-support = [
     "bench_metrics?/test-support",

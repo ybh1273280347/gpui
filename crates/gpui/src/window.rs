@@ -2202,6 +2202,8 @@ impl Window {
             let mut deferred_force_render = false;
             let mut frame_pacer = FramePacer::default();
             move |request_frame_options| {
+                #[cfg(feature = "frame-bench")]
+                crate::frame_bench::REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(feature = "profiler")]
                 let (_foreground_turn, window_id) = {
                     let foreground_turn = profiler::journal::foreground_turn();
@@ -4188,6 +4190,8 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        #[cfg(feature = "frame-bench")]
+        crate::frame_bench::DRAW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -4390,6 +4394,8 @@ impl Window {
 
     #[profiling::function]
     fn present(&mut self) {
+        #[cfg(feature = "frame-bench")]
+        crate::frame_bench::PRESENTS.lock().unwrap().push(std::time::Instant::now());
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
