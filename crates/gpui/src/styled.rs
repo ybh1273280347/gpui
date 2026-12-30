@@ -524,6 +524,13 @@ pub trait Styled: Sized {
         self
     }
 
+    /// Increase rasterized stroke coverage without changing line layout.
+    /// Zero preserves the original glyph, 255 expands edges by one device pixel.
+    fn text_embolden(mut self, strength: u8) -> Self {
+        self.text_style().text_embolden = Some(strength);
+        self
+    }
+
     /// Sets the background color of this element.
     ///
     /// This value cascades to its child elements.

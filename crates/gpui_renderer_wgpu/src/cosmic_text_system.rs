@@ -1283,6 +1283,7 @@ mod tests {
                 is_emoji: true,
                 subpixel_rendering: false,
                 dilation: 0,
+                text_embolden: 0,
             })
         };
         assert!(!bounds(1)?.is_zero());

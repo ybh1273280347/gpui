@@ -22,6 +22,7 @@ fn render_glyph_params_hash_agrees_with_equality_on_signed_zero() {
         is_emoji: false,
         subpixel_rendering: false,
         dilation: 0,
+        text_embolden: 0,
     };
     let hasher = RandomState::new();
     for (font_size, scale_factor) in [(-0.0, 0.0), (0.0, -0.0), (-0.0, -0.0)] {

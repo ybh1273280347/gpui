@@ -457,6 +457,9 @@ pub struct TextStyle {
     /// The font weight, e.g. bold
     pub font_weight: FontWeight,
 
+    /// Fraction of a device pixel (0..=255) to spread glyph coverage at paint time.
+    pub text_embolden: u8,
+
     /// The font style, e.g. italic
     pub font_style: FontStyle,
 
@@ -493,6 +496,7 @@ impl Default for TextStyle {
             font_size: rems(1.).into(),
             line_height: phi(),
             font_weight: FontWeight::default(),
+            text_embolden: 0,
             font_style: FontStyle::default(),
             background_color: None,
             underline: None,

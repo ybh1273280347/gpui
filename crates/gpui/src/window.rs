@@ -5820,6 +5820,12 @@ impl Window {
             is_emoji: false,
             subpixel_rendering,
             dilation,
+            text_embolden: self
+                .text_style_stack
+                .iter()
+                .rev()
+                .find_map(|style| style.text_embolden)
+                .unwrap_or_default(),
         };
 
         let (raster_bounds, tile) =
@@ -5921,6 +5927,7 @@ impl Window {
             is_emoji: true,
             subpixel_rendering: false,
             dilation: 0,
+            text_embolden: 0,
         };
 
         let (raster_bounds, tile) =
@@ -10011,6 +10018,7 @@ mod tests {
             is_emoji: false,
             subpixel_rendering: false,
             dilation: 0,
+            text_embolden: 0,
         };
         let empty_glyph = RenderGlyphParams {
             glyph_id: GlyphId(0),
@@ -12268,6 +12276,7 @@ mod tests {
             is_emoji: false,
             subpixel_rendering: false,
             dilation: 0,
+            text_embolden: 0,
         });
         let stale_svg = AtlasKey::Svg(RenderSvgParams {
             path: SharedString::from("icons/test.svg"),
