@@ -4097,7 +4097,6 @@ mod atlas_tests {
             is_emoji: false,
             subpixel_rendering: false,
             dilation: 0,
-            text_embolden: 0,
         });
 
         state.get_or_insert_with(image.clone(), &mut build_tile)?;

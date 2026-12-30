@@ -665,6 +665,7 @@ fragment float4 underline_fragment(UnderlineFragmentInput input [[stage_in]],
 }
 
 struct MonochromeSpriteFragmentInput {
+  float contrast [[flat]];
   float4 position [[position]];
   float2 tile_position;
   float4 color [[flat]];
@@ -687,6 +688,7 @@ vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
   float2 tile_position = to_tile_position(unit_vertex, sprite.tile, atlas_size);
   float4 color = hsla_to_rgba(sprite.color);
   return MonochromeSpriteFragmentInput{
+      sprite.contrast,
       device_position,
       tile_position,
       color,
@@ -706,7 +708,7 @@ fragment float4 monochrome_sprite_fragment(
   float4 sample =
       atlas_texture.sample(atlas_texture_sampler, input.tile_position);
   float4 color = input.color;
-  color.a *= sample.a;
+  color.a *= sample.a * (1.0 + input.contrast) / (1.0 + input.contrast * sample.a);
   return color;
 }
 

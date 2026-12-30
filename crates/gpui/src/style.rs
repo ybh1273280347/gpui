@@ -457,7 +457,7 @@ pub struct TextStyle {
     /// The font weight, e.g. bold
     pub font_weight: FontWeight,
 
-    /// Fraction of a device pixel (0..=255) to spread glyph coverage at paint time.
+    /// Extra glyph contrast in hundredths, applied when compositing text.
     pub text_embolden: u8,
 
     /// The font style, e.g. italic

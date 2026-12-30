@@ -1064,6 +1064,8 @@ impl Default for TransformationMatrix {
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct MonochromeSprite {
+    pub contrast: f32,
+    pub contrast_pad: u32,
     pub order: DrawOrder,
     pub animation: SpriteAnimationId,
     pub tile: AtlasTile,
@@ -1129,6 +1131,8 @@ impl From<MonochromeSprite> for Primitive {
 #[repr(C)]
 #[expect(missing_docs)]
 pub struct SubpixelSprite {
+    pub contrast: f32,
+    pub contrast_pad: u32,
     pub order: DrawOrder,
     pub pad: u32, // align to 8 bytes
     pub tile: AtlasTile,

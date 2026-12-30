@@ -524,8 +524,8 @@ pub trait Styled: Sized {
         self
     }
 
-    /// Increase rasterized stroke coverage without changing line layout.
-    /// Zero preserves the original glyph, 255 expands edges by one device pixel.
+    /// Increase contrast within glyph edges without changing layout or glyph textures.
+    /// Zero preserves platform rendering. Each unit adds 0.01 contrast for dark ink.
     fn text_embolden(mut self, strength: u8) -> Self {
         self.text_style().text_embolden = Some(strength);
         self

@@ -597,33 +597,8 @@ impl TextSystem {
         params: &RenderGlyphParams,
         raster_bounds: Bounds<DevicePixels>,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        let (size, mut bitmap) = self.platform_text_system.rasterize_glyph(params, raster_bounds)?;
-        if params.text_embolden != 0 && !params.is_emoji {
-            // Blend with the four adjacent samples in each coverage channel.
-            // Keep the original mask immutable so strokes grow symmetrically.
-            let source = bitmap.clone();
-            let channels = if params.subpixel_rendering { 4 } else { 1 };
-            let stride = size.width.0 as usize * channels;
-            let strength = u16::from(params.text_embolden);
-            for (i, sample) in bitmap.iter_mut().enumerate() {
-                let mut peak = *sample;
-                let x = i % stride;
-                if x >= channels {
-                    peak = peak.max(source[i - channels]);
-                }
-                if x + channels < stride {
-                    peak = peak.max(source[i + channels]);
-                }
-                if i >= stride {
-                    peak = peak.max(source[i - stride]);
-                }
-                if i + stride < source.len() {
-                    peak = peak.max(source[i + stride]);
-                }
-                *sample += ((u16::from(peak - *sample) * strength + 127) / 255) as u8;
-            }
-        }
-        Ok((size, bitmap))
+        self.platform_text_system
+            .rasterize_glyph(params, raster_bounds)
     }
 
     /// Returns the dilation level to use for a glyph painted in the given color.
@@ -1300,7 +1275,6 @@ pub struct RenderGlyphParams {
     pub is_emoji: bool,
     pub subpixel_rendering: bool,
     pub dilation: u8,
-    pub text_embolden: u8,
 }
 
 impl Eq for RenderGlyphParams {}
@@ -1315,7 +1289,6 @@ impl Hash for RenderGlyphParams {
         self.is_emoji.hash(state);
         self.subpixel_rendering.hash(state);
         self.dilation.hash(state);
-        self.text_embolden.hash(state);
     }
 }
 

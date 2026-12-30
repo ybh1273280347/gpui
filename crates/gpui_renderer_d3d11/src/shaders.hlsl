@@ -1252,6 +1252,8 @@ float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
 */
 
 struct MonochromeSprite {
+    float contrast;
+    uint contrast_pad;
     uint order;
     uint pad;
     AtlasTile tile;
@@ -1262,6 +1264,7 @@ struct MonochromeSprite {
 };
 
 struct MonochromeSpriteFragmentInput {
+    nointerpolation float contrast: TEXCOORD1;
     float4 position: SV_Position;
     float2 tile_position: POSITION;
     nointerpolation float4 color: COLOR;
@@ -1281,6 +1284,7 @@ MonochromeSpriteFragmentInput monochrome_sprite_vertex(uint vertex_id: SV_Vertex
     float4 color = hsla_to_rgba(sprite.color);
 
     MonochromeSpriteFragmentInput output;
+    output.contrast = sprite.contrast;
     output.position = device_position;
     output.tile_position = tile_position;
     output.color = color;
@@ -1323,16 +1327,19 @@ float3 apply_alpha_correction3(float3 a, float3 b, float4 g) {
     return a + a * (1.0f - a) * correction;
 }
 
-float apply_contrast_and_gamma_correction(float sample, float3 color, float enhanced_contrast_factor, float4 gamma_ratios) {
+float apply_contrast_and_gamma_correction(float sample, float3 color, float enhanced_contrast_factor, float4 gamma_ratios, float extra) {
     float enhanced_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
+    // Compose the two coverage curves with a single division.
+    enhanced_contrast += extra * (1.0f + enhanced_contrast);
     float brightness = color_brightness(color);
 
     float contrasted = enhance_contrast(sample, enhanced_contrast);
     return apply_alpha_correction(contrasted, brightness, gamma_ratios);
 }
 
-float3 apply_contrast_and_gamma_correction3(float3 sample, float3 color, float enhanced_contrast_factor, float4 gamma_ratios) {
+float3 apply_contrast_and_gamma_correction3(float3 sample, float3 color, float enhanced_contrast_factor, float4 gamma_ratios, float extra) {
     float enhanced_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
+    enhanced_contrast += extra * (1.0f + enhanced_contrast);
 
     float3 contrasted = enhance_contrast3(sample, enhanced_contrast);
     return apply_alpha_correction3(contrasted, color, gamma_ratios);
@@ -1340,7 +1347,7 @@ float3 apply_contrast_and_gamma_correction3(float3 sample, float3 color, float e
 
 float4 monochrome_sprite_fragment(MonochromeSpriteFragmentInput input): SV_Target {
     float sample = t_sprite.Sample(s_sprite, input.tile_position).r;
-    float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios);
+    float alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, grayscale_enhanced_contrast, gamma_ratios, input.contrast);
     return float4(input.color.rgb, input.color.a * alpha_corrected);
 }
 
@@ -1353,7 +1360,7 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
     if (is_bgr) {
         sample = sample.bgr;
     }
-    float3 alpha_corrected = apply_contrast_and_gamma_correction3(sample, input.color.rgb, subpixel_enhanced_contrast, gamma_ratios);
+    float3 alpha_corrected = apply_contrast_and_gamma_correction3(sample, input.color.rgb, subpixel_enhanced_contrast, gamma_ratios, input.contrast);
 
     SubpixelSpriteFragmentOutput output;
     output.foreground = float4(input.color.rgb, 1.0f);

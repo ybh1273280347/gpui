@@ -3133,8 +3133,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<PathCurve>(), 10 * 4);
         assert_eq!(std::mem::size_of::<PathPaint>(), 28 * 4);
         assert_eq!(std::mem::size_of::<Underline>(), 16 * 4);
-        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 28 * 4);
-        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 28 * 4);
+        assert_eq!(std::mem::size_of::<MonochromeSprite>(), 30 * 4);
+        assert_eq!(std::mem::size_of::<SubpixelSprite>(), 30 * 4);
         assert_eq!(std::mem::size_of::<PolychromeSprite>(), 24 * 4);
     }
 

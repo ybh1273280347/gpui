@@ -62,18 +62,18 @@ fn apply_alpha_correction3(a: vec3<f32>, b: vec3<f32>, g: vec4<f32>) -> vec3<f32
     return a + a * (1.0 - a) * correction;
 }
 
-fn apply_contrast_and_gamma_correction(sample: f32, color: vec3<f32>, enhanced_contrast_factor: f32, gamma_ratios: vec4<f32>) -> f32 {
+fn apply_contrast_and_gamma_correction(sample: f32, color: vec3<f32>, enhanced_contrast_factor: f32, gamma_ratios: vec4<f32>, extra: f32) -> f32 {
     let enhanced_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
     let brightness = color_brightness(color);
 
-    let contrasted = enhance_contrast(sample, enhanced_contrast);
+    let contrasted = enhance_contrast(sample, enhanced_contrast + extra * (1.0 + enhanced_contrast));
     return apply_alpha_correction(contrasted, brightness, gamma_ratios);
 }
 
-fn apply_contrast_and_gamma_correction3(sample: vec3<f32>, color: vec3<f32>, enhanced_contrast_factor: f32, gamma_ratios: vec4<f32>) -> vec3<f32> {
+fn apply_contrast_and_gamma_correction3(sample: vec3<f32>, color: vec3<f32>, enhanced_contrast_factor: f32, gamma_ratios: vec4<f32>, extra: f32) -> vec3<f32> {
     let enhanced_contrast = light_on_dark_contrast(enhanced_contrast_factor, color);
 
-    let contrasted = enhance_contrast3(sample, enhanced_contrast);
+    let contrasted = enhance_contrast3(sample, enhanced_contrast + extra * (1.0 + enhanced_contrast));
     return apply_alpha_correction3(contrasted, color, gamma_ratios);
 }
 
@@ -1365,6 +1365,8 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
 // --- monochrome sprites --- //
 
 struct MonochromeSprite {
+    contrast: f32,
+    contrast_pad: u32,
     order: u32,
     pad: u32,
     tile: AtlasTile,
@@ -1376,6 +1378,7 @@ struct MonochromeSprite {
 
 
 struct MonoSpriteVarying {
+    @location(2) @interpolate(flat) contrast: f32,
     @builtin(position) position: vec4<f32>,
     @location(0) tile_position: vec2<f32>,
     @location(1) @interpolate(flat) color: vec4<f32>,
@@ -1388,6 +1391,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let sprite = load_mono_sprite(instance_id);
 
     var out = MonoSpriteVarying();
+    out.contrast = sprite.contrast;
     out.position = to_device_position_transformed(unit_vertex, sprite.bounds, sprite.transformation);
 
     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
@@ -1399,7 +1403,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
 @fragment
 fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
     let sample = textureSample(t_sprite, s_sprite, input.tile_position).r;
-    let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios);
+    let alpha_corrected = apply_contrast_and_gamma_correction(sample, input.color.rgb, gamma_params.grayscale_enhanced_contrast, gamma_params.gamma_ratios, input.contrast);
 
     // Alpha clip after using the derivatives.
     if (any(input.clip_distances < vec4<f32>(0.0))) {
